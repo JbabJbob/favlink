@@ -66,7 +66,7 @@ def get_category_style(cat_name: str) -> dict:
 
 
 def search_namu_candidates(query: str) -> list[dict]:
-    """입력한 검색어에 맞는 나무위키 문서 후보 목록을 실시간으로 조회합니다."""
+    """입력한 검색어와 관련된 나무위키 연관 문서(부분 일치 포함) 목록을 조회합니다."""
     q = query.strip()
     if not q:
         return []
@@ -78,59 +78,59 @@ def search_namu_candidates(query: str) -> list[dict]:
     candidates = []
     seen_titles = set()
 
-    # 1순위: 나무위키 자동완성/검색 API 조회
+    # 1순위: 제목 부분 일치 연관 검색 (예: '북성초등학교' -> '마산북성초등학교', '서울북성초등학교')
     try:
-        namu_api = f"https://namu.wiki/api/v2/search/suggest?q={encoded}"
-        req = urllib.request.Request(namu_api, headers=headers)
+        intitle_api = f"https://ko.wikipedia.org/w/api.php?action=query&list=search&srsearch=intitle:{encoded}&srlimit=10&format=json"
+        req = urllib.request.Request(intitle_api, headers=headers)
         with urllib.request.urlopen(req, timeout=3.0) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-            if isinstance(data, list):
-                for item in data[:7]:
-                    title = str(item).strip()
-                    if title and title not in seen_titles:
-                        seen_titles.add(title)
-                        candidates.append({
-                            "title": title,
-                            "desc": "나무위키 문서",
-                            "url": f"https://namu.wiki/w/{urllib.parse.quote(title)}"
-                        })
+            results = data.get("query", {}).get("search", [])
+            for item in results:
+                title = str(item.get("title", "")).strip()
+                snippet = re.sub(r"<[^>]*>?", "", str(item.get("snippet", ""))).strip()
+                if title and title not in seen_titles:
+                    seen_titles.add(title)
+                    candidates.append({
+                        "title": title,
+                        "desc": snippet[:45] + ("..." if len(snippet) > 45 else "") if snippet else f"나무위키 '{title}' 연관 문서",
+                        "url": f"https://namu.wiki/w/{urllib.parse.quote(title)}"
+                    })
     except Exception:
         pass
 
-    # 2순위: 나무위키 API 응답이 제한될 경우 위키백과 오픈서치로 연관 문서 제목 및 설명 보완
-    if len(candidates) < 5:
+    # 2순위: 일반 연관 검색어 보완
+    if len(candidates) < 6:
         try:
-            wiki_api = f"https://ko.wikipedia.org/w/api.php?action=opensearch&search={encoded}&limit=6&format=json"
-            req = urllib.request.Request(wiki_api, headers=headers)
+            broad_api = f"https://ko.wikipedia.org/w/api.php?action=query&list=search&srsearch={encoded}&srlimit=8&format=json"
+            req = urllib.request.Request(broad_api, headers=headers)
             with urllib.request.urlopen(req, timeout=3.0) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
-                titles = data[1] if len(data) > 1 else []
-                descs = data[2] if len(data) > 2 else []
-                for idx, t in enumerate(titles):
-                    title = str(t).strip()
-                    desc = str(descs[idx]).strip() if idx < len(descs) else ""
+                results = data.get("query", {}).get("search", [])
+                for item in results:
+                    title = str(item.get("title", "")).strip()
+                    snippet = re.sub(r"<[^>]*>?", "", str(item.get("snippet", ""))).strip()
                     if title and title not in seen_titles:
                         seen_titles.add(title)
                         candidates.append({
                             "title": title,
-                            "desc": desc[:45] + ("..." if len(desc) > 45 else "") if desc else "나무위키 문서 연결",
+                            "desc": snippet[:45] + ("..." if len(snippet) > 45 else "") if snippet else f"나무위키 '{title}' 연관 문서",
                             "url": f"https://namu.wiki/w/{urllib.parse.quote(title)}"
                         })
         except Exception:
             pass
 
+    # 입력한 단어를 제목에 포함하는 연관 문서를 상단으로 정렬
+    candidates.sort(key=lambda x: (1 if q in x["title"] else 0), reverse=True)
+
     # 사용자가 입력한 원문 그대로의 나무위키 문서 옵션도 항상 포함
     if q not in seen_titles:
-        candidates.insert(0, {
+        candidates.append({
             "title": q,
-            "desc": f"나무위키 '{q}' 문서로 직접 연결",
+            "desc": f"입력한 이름 그대로 나무위키 '{q}' 연결",
             "url": f"https://namu.wiki/w/{encoded}"
         })
 
-    return candidates[:7]
-
-
-def calculate_initial_position(categories: list[str]) -> tuple[float, float]:
+    return candidates[:8]
     """단어가 속한 여러 카테고리의 중심점들을 계산해 교집합(중간) 영역에 배치합니다."""
     related_centers = []
     for cat in categories:
