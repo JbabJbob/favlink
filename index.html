@@ -1,163 +1,4 @@
-# ==============================================================================
-# 프로젝트명: Infinite MindMap AI (30개 카테고리 & 나무위키 연관 검색 버전)
-# 설명: 별도 패키지 설치 없이 파이썬 기본 내장 라이브러리만으로 실행됩니다.
-# ==============================================================================
-
-import hashlib
-import json
-import math
-import random
-import re
-import threading
-import urllib.parse
-import urllib.request
-import webbrowser
-from http.server import BaseHTTPRequestHandler, HTTPServer
-
-# 메모리에 저장될 마인드맵 노드 리스트
-nodes_storage = []
-
-# 30개의 명확한 대분류 카테고리 및 고유 컬러/이모지 정의
-PREDEFINED_CATEGORIES = [
-    {"name": "아이돌", "emoji": "🎤", "color": "#ec4899"},
-    {"name": "배우", "emoji": "🎭", "color": "#f43f5e"},
-    {"name": "가수/뮤지션", "emoji": "🎧", "color": "#d946ef"},
-    {"name": "유튜버/스트리머", "emoji": "📺", "color": "#ef4444"},
-    {"name": "영화", "emoji": "🎬", "color": "#8b5cf6"},
-    {"name": "애니메이션/만화", "emoji": "🗯️", "color": "#6366f1"},
-    {"name": "웹툰/소설", "emoji": "📖", "color": "#3b82f6"},
-    {"name": "방송/예능", "emoji": "📡", "color": "#0ea5e9"},
-    {"name": "게임", "emoji": "🎮", "color": "#10b981"},
-    {"name": "보드게임/퍼즐", "emoji": "🎲", "color": "#14b8a6"},
-    {"name": "동물", "emoji": "🦁", "color": "#f59e0b"},
-    {"name": "애완동물", "emoji": "🐾", "color": "#f97316"},
-    {"name": "식물/자연", "emoji": "🌿", "color": "#22c55e"},
-    {"name": "음식/디저트", "emoji": "🍽️", "color": "#fb7185"},
-    {"name": "카페/음료", "emoji": "🧋", "color": "#a855f7"},
-    {"name": "여행/장소", "emoji": "✈️", "color": "#06b6d4"},
-    {"name": "스포츠/운동", "emoji": "⚽", "color": "#84cc16"},
-    {"name": "음악/악기", "emoji": "🎹", "color": "#c084fc"},
-    {"name": "그림/미술", "emoji": "🎨", "color": "#f472b6"},
-    {"name": "책/독서", "emoji": "📚", "color": "#2563eb"},
-    {"name": "과학/우주", "emoji": "🪐", "color": "#4f46e5"},
-    {"name": "IT/프로그래밍", "emoji": "💻", "color": "#0284c7"},
-    {"name": "패션/뷰티", "emoji": "👗", "color": "#e11d48"},
-    {"name": "자동차/탈것", "emoji": "🚗", "color": "#475569"},
-    {"name": "역사/인물", "emoji": "🏛️", "color": "#b45309"},
-    {"name": "공부/과목", "emoji": "✏️", "color": "#0d9488"},
-    {"name": "취미/수집", "emoji": "🧸", "color": "#eab308"},
-    {"name": "쇼핑/브랜드", "emoji": "🛍️", "color": "#db2777"},
-    {"name": "친구/가족", "emoji": "💖", "color": "#e879f9"},
-    {"name": "기타", "emoji": "✨", "color": "#64748b"},
-]
-
-CATEGORY_MAP = {c["name"]: c for c in PREDEFINED_CATEGORIES}
-
-
-def get_category_style(cat_name: str) -> dict:
-    """30개 기본 카테고리 스타일을 반환하거나 새 카테고리 스타일을 생성합니다."""
-    if cat_name in CATEGORY_MAP:
-        return {"color": CATEGORY_MAP[cat_name]["color"], "emoji": CATEGORY_MAP[cat_name]["emoji"]}
-    return {"color": "#64748b", "emoji": "✨"}
-
-
-def search_namu_candidates(query: str) -> list[dict]:
-    """입력한 검색어와 관련된 나무위키 연관 문서(부분 일치 포함) 목록을 조회합니다."""
-    q = query.strip()
-    if not q:
-        return []
-
-    encoded = urllib.parse.quote(q)
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-    }
-    candidates = []
-    seen_titles = set()
-
-    # 1순위: 제목 부분 일치 연관 검색 (예: '북성초등학교' -> '마산북성초등학교', '서울북성초등학교')
-    try:
-        intitle_api = f"https://ko.wikipedia.org/w/api.php?action=query&list=search&srsearch=intitle:{encoded}&srlimit=10&format=json"
-        req = urllib.request.Request(intitle_api, headers=headers)
-        with urllib.request.urlopen(req, timeout=3.0) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            results = data.get("query", {}).get("search", [])
-            for item in results:
-                title = str(item.get("title", "")).strip()
-                snippet = re.sub(r"<[^>]*>?", "", str(item.get("snippet", ""))).strip()
-                if title and title not in seen_titles:
-                    seen_titles.add(title)
-                    candidates.append({
-                        "title": title,
-                        "desc": snippet[:45] + ("..." if len(snippet) > 45 else "") if snippet else f"나무위키 '{title}' 연관 문서",
-                        "url": f"https://namu.wiki/w/{urllib.parse.quote(title)}"
-                    })
-    except Exception:
-        pass
-
-    # 2순위: 일반 연관 검색어 보완
-    if len(candidates) < 6:
-        try:
-            broad_api = f"https://ko.wikipedia.org/w/api.php?action=query&list=search&srsearch={encoded}&srlimit=8&format=json"
-            req = urllib.request.Request(broad_api, headers=headers)
-            with urllib.request.urlopen(req, timeout=3.0) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                results = data.get("query", {}).get("search", [])
-                for item in results:
-                    title = str(item.get("title", "")).strip()
-                    snippet = re.sub(r"<[^>]*>?", "", str(item.get("snippet", ""))).strip()
-                    if title and title not in seen_titles:
-                        seen_titles.add(title)
-                        candidates.append({
-                            "title": title,
-                            "desc": snippet[:45] + ("..." if len(snippet) > 45 else "") if snippet else f"나무위키 '{title}' 연관 문서",
-                            "url": f"https://namu.wiki/w/{urllib.parse.quote(title)}"
-                        })
-        except Exception:
-            pass
-
-    # 입력한 단어를 제목에 포함하는 연관 문서를 상단으로 정렬
-    candidates.sort(key=lambda x: (1 if q in x["title"] else 0), reverse=True)
-
-    # 사용자가 입력한 원문 그대로의 나무위키 문서 옵션도 항상 포함
-    if q not in seen_titles:
-        candidates.append({
-            "title": q,
-            "desc": f"입력한 이름 그대로 나무위키 '{q}' 연결",
-            "url": f"https://namu.wiki/w/{encoded}"
-        })
-
-    return candidates[:8]
-
-
-def calculate_initial_position(categories: list[str]) -> tuple[float, float]:
-    """단어가 속한 여러 카테고리의 중심점들을 계산해 교집합(중간) 영역에 배치합니다."""
-    related_centers = []
-    for cat in categories:
-        cat_nodes = [n for n in nodes_storage if cat in n.get("categories", [])]
-        if cat_nodes:
-            cx = sum(n["x"] for n in cat_nodes) / len(cat_nodes)
-            cy = sum(n["y"] for n in cat_nodes) / len(cat_nodes)
-            related_centers.append((cx, cy))
-
-    if related_centers:
-        # 속한 여러 카테고리의 무게중심(교집합 지점) 계산
-        avg_x = sum(pt[0] for pt in related_centers) / len(related_centers)
-        avg_y = sum(pt[1] for pt in related_centers) / len(related_centers)
-        angle = random.uniform(0, 2 * math.pi)
-        dist = random.uniform(95, 155) if len(related_centers) > 1 else random.uniform(125, 180)
-        return round(avg_x + math.cos(angle) * dist, 1), round(avg_y + math.sin(angle) * dist, 1)
-    else:
-        for _ in range(35):
-            x = random.uniform(-360, 360)
-            y = random.uniform(-240, 200)
-            too_close = any(math.hypot(n["x"] - x, n["y"] - y) < 190 for n in nodes_storage)
-            if not too_close:
-                return round(x, 1), round(y, 1)
-        return round(random.uniform(-300, 300), 1), round(random.uniform(-200, 160), 1)
-
-
-# 웹 UI (Infinite Craft 스타일 + 하단 버튼 -> 중앙 모달 3단계 입력 + 나무위키 문서 선택)
-HTML_TEMPLATE = """<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="ko">
 <head>
     <meta charset="UTF-8">
@@ -245,7 +86,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         <button onclick="zoomBy(0.15)" title="확대" class="w-8 h-8 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold shadow-sm flex items-center justify-center transition active:scale-95">+</button>
         <button onclick="zoomBy(-0.15)" title="축소" class="w-8 h-8 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold shadow-sm flex items-center justify-center transition active:scale-95">−</button>
         <button onclick="resetView()" id="zoomResetBtn" title="원래 크기/중앙으로" class="px-2.5 h-8 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-600 shadow-sm transition active:scale-95">100%</button>
-        <button onclick="clearAllNodes()" class="px-3 h-8 rounded-lg bg-white border border-slate-200 hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200 text-xs font-semibold text-slate-600 shadow-sm transition active:scale-95">Clear</button>
+        <button onclick="openClearModal()" class="px-3 h-8 rounded-lg bg-white border border-slate-200 hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200 text-xs font-semibold text-slate-600 shadow-sm transition active:scale-95">Clear</button>
     </div>
 
     <!-- 토스트 알림 -->
@@ -317,14 +158,12 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                         <label class="text-xs font-extrabold text-slate-700">
                             <span class="text-indigo-600">2.</span> 카테고리 고르기 <span class="text-[11px] font-normal text-slate-400">(30개 큰 분류)</span>
                         </label>
-                        <span id="selectedCatBadge" class="text-[11px] font-bold text-indigo-600">선택됨: 아이돌</span>
+                        <span id="selectedCatBadge" class="text-[11px] font-bold text-indigo-600">선택됨: 🎤 아이돌</span>
                     </div>
-                    <div id="categoryGrid" class="grid grid-cols-3 sm:grid-cols-4 gap-1.5 max-h-40 overflow-y-auto p-1.5 bg-slate-50 rounded-2xl border border-slate-200/80">
-                        <!-- JS로 30개 카테고리 버튼 렌더링 -->
-                    </div>
+                    <div id="categoryGrid" class="grid grid-cols-3 sm:grid-cols-4 gap-1.5 max-h-40 overflow-y-auto p-1.5 bg-slate-50 rounded-2xl border border-slate-200/80"></div>
                 </div>
 
-                <!-- 3. 최애/가장 좋아하는 것 입력 + 나무위키 문서 선택 -->
+                <!-- 3. 최애/가장 좋아하는 것 입력 + 연관 나무위키 문서 선택 -->
                 <div>
                     <label class="block text-xs font-extrabold text-slate-700 mb-1.5">
                         <span class="text-indigo-600">3.</span> 최애 / 가장 좋아하는 것 입력
@@ -333,23 +172,23 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                         <input 
                             type="text" 
                             id="keywordInput" 
-                            placeholder="예: 카리나, 진격의 거인, 고양이, 마인크래프트..." 
+                            placeholder="예: 북성초등학교, 카리나, 진격의 거인, 고양이..." 
                             autocomplete="off"
                             maxlength="30"
                             required
                             oninput="onKeywordTyping(this.value)"
                             class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-800 placeholder-slate-400 focus:outline-none focus:border-indigo-500 focus:bg-white"
                         >
-                        <span id="searchSpinner" class="hidden absolute right-3 top-2.5 text-[11px] text-indigo-500 font-bold">검색중...</span>
+                        <span id="searchSpinner" class="hidden absolute right-3 top-2.5 text-[11px] text-indigo-500 font-bold">연관문서 찾는중...</span>
                     </div>
 
-                    <!-- 하단에 뜨는 나무위키 문서 후보 리스트 -->
+                    <!-- 하단에 뜨는 연관 나무위키 문서 후보 리스트 -->
                     <div id="namuCandidatesBox" class="hidden mt-2 bg-emerald-50/60 border border-emerald-200/80 rounded-2xl p-2">
                         <div class="flex items-center justify-between px-1 mb-1">
-                            <span class="text-[11px] font-bold text-emerald-700">📚 알맞은 나무위키 문서를 선택해 주세요</span>
-                            <span id="selectedDocStatus" class="text-[10px] font-semibold text-emerald-600"></span>
+                            <span class="text-[11px] font-bold text-emerald-700">📚 혹시 이 문서인가요? (연관 나무위키 문서)</span>
+                            <span id="selectedDocStatus" class="text-[10px] font-semibold text-emerald-600 truncate max-w-[140px]"></span>
                         </div>
-                        <div id="namuCandidatesList" class="flex flex-col gap-1 max-h-36 overflow-y-auto"></div>
+                        <div id="namuCandidatesList" class="flex flex-col gap-1 max-h-40 overflow-y-auto"></div>
                     </div>
                 </div>
 
@@ -382,13 +221,62 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         </div>
     </div>
 
+    <!-- 전체 초기화 확인 커스텀 모달 -->
+    <div id="clearModal" class="hidden fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4" onclick="if(event.target === this) closeClearModal()">
+        <div class="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-xs w-full p-5 animate-modal text-center">
+            <p class="text-sm font-extrabold text-slate-900">화면을 모두 비울까요?</p>
+            <p class="text-xs text-slate-500 mt-1">현재 등록된 모든 단어 카드가 삭제됩니다.</p>
+            <div class="flex items-center justify-center gap-2 mt-4">
+                <button onclick="closeClearModal()" class="flex-1 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700">취소</button>
+                <button onclick="confirmClearAll()" class="flex-1 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-xs font-bold text-white">비우기</button>
+            </div>
+        </div>
+    </div>
+
     <script>
+        // 30개의 명확한 대분류 카테고리 정의
+        const PREDEFINED_CATEGORIES = [
+            { name: "아이돌", emoji: "🎤", color: "#ec4899" },
+            { name: "배우", emoji: "🎭", color: "#f43f5e" },
+            { name: "가수/뮤지션", emoji: "🎧", color: "#d946ef" },
+            { name: "유튜버/스트리머", emoji: "📺", color: "#ef4444" },
+            { name: "영화", emoji: "🎬", color: "#8b5cf6" },
+            { name: "애니메이션/만화", emoji: "🗯️", color: "#6366f1" },
+            { name: "웹툰/소설", emoji: "📖", color: "#3b82f6" },
+            { name: "방송/예능", emoji: "📡", color: "#0ea5e9" },
+            { name: "게임", emoji: "🎮", color: "#10b981" },
+            { name: "보드게임/퍼즐", emoji: "🎲", color: "#14b8a6" },
+            { name: "동물", emoji: "🦁", color: "#f59e0b" },
+            { name: "애완동물", emoji: "🐾", color: "#f97316" },
+            { name: "식물/자연", emoji: "🌿", color: "#22c55e" },
+            { name: "음식/디저트", emoji: "🍽️", color: "#fb7185" },
+            { name: "카페/음료", emoji: "🧋", color: "#a855f7" },
+            { name: "여행/장소", emoji: "✈️", color: "#06b6d4" },
+            { name: "스포츠/운동", emoji: "⚽", color: "#84cc16" },
+            { name: "음악/악기", emoji: "🎹", color: "#c084fc" },
+            { name: "그림/미술", emoji: "🎨", color: "#f472b6" },
+            { name: "책/독서", emoji: "📚", color: "#2563eb" },
+            { name: "과학/우주", emoji: "🪐", color: "#4f46e5" },
+            { name: "IT/프로그래밍", emoji: "💻", color: "#0284c7" },
+            { name: "패션/뷰티", emoji: "👗", color: "#e11d48" },
+            { name: "자동차/탈것", emoji: "🚗", color: "#475569" },
+            { name: "역사/인물", emoji: "🏛️", color: "#b45309" },
+            { name: "공부/과목", emoji: "✏️", color: "#0d9488" },
+            { name: "취미/수집", emoji: "🧸", color: "#eab308" },
+            { name: "쇼핑/브랜드", emoji: "🛍️", color: "#db2777" },
+            { name: "친구/가족", emoji: "💖", color: "#e879f9" },
+            { name: "기타", emoji: "✨", color: "#64748b" }
+        ];
+
+        const categoryStyles = {};
+        PREDEFINED_CATEGORIES.forEach(c => {
+            categoryStyles[c.name] = { color: c.color, emoji: c.emoji };
+        });
+
+        // 인메모리 상태 저장소 (GitHub Pages 정적 호스팅에서도 100% 독립 동작)
         let nodes = [];
-        let predefinedCategories = [];
-        let categoryStyles = {};
         const expandedNodeIds = new Set();
 
-        // 모달 입력 상태
         let selectedCategory = '아이돌';
         let selectedNamuTitle = '';
         let selectedNamuUrl = '';
@@ -535,26 +423,17 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             }
         });
 
-        window.addEventListener('DOMContentLoaded', async () => {
+        window.addEventListener('DOMContentLoaded', () => {
             updateCameraTransform();
-            const res = await fetch('/api/nodes');
-            const data = await res.json();
-            nodes = data.nodes;
-            predefinedCategories = data.categories || [];
-            predefinedCategories.forEach(c => {
-                categoryStyles[c.name] = { color: c.color, emoji: c.emoji };
-            });
             renderCategoryGrid();
-            nodes.forEach(ensureFloatParams);
             renderAll();
             requestAnimationFrame(animateFloating);
         });
 
-        // 30개 카테고리 선택 그리드 렌더링
         function renderCategoryGrid() {
             const grid = document.getElementById('categoryGrid');
             grid.innerHTML = '';
-            predefinedCategories.forEach(cat => {
+            PREDEFINED_CATEGORIES.forEach(cat => {
                 const isSelected = selectedCategory === cat.name;
                 const btn = document.createElement('button');
                 btn.type = 'button';
@@ -587,7 +466,79 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             document.getElementById('inputModal').classList.add('hidden');
         }
 
-        // 키워드 입력 시 나무위키 문서 후보 실시간 검색
+        // 연관 검색어(부분 일치) 기반 나무위키 후보 조회 (예: '북성초등학교' -> '마산북성초등학교', '서울북성초등학교')
+        async function fetchRelatedNamuCandidates(query) {
+            const q = query.trim();
+            if (!q) return [];
+
+            const encoded = encodeURIComponent(q);
+            const candidates = [];
+            const seenTitles = new Set();
+
+            // 1. 제목 부분 일치 검색 (intitle 검색으로 '마산북성초등학교', '서울북성초등학교' 등 모두 포착)
+            try {
+                const searchUrl = `https://ko.wikipedia.org/w/api.php?action=query&list=search&srsearch=intitle:${encoded}&srlimit=10&format=json&origin=*`;
+                const res = await fetch(searchUrl);
+                const data = await res.json();
+                const results = (data.query && data.query.search) || [];
+                results.forEach(item => {
+                    const title = String(item.title || '').trim();
+                    if (title && !seenTitles.has(title)) {
+                        seenTitles.add(title);
+                        const cleanSnippet = String(item.snippet || '').replace(/<[^>]*>?/gm, '').trim();
+                        candidates.push({
+                            title,
+                            desc: cleanSnippet ? cleanSnippet.slice(0, 48) + '...' : `나무위키 '${title}' 연관 문서`,
+                            url: `https://namu.wiki/w/${encodeURIComponent(title)}`,
+                            isMatch: true
+                        });
+                    }
+                });
+            } catch (e) {}
+
+            // 2. 일반 연관 검색어 보완 (srsearch)
+            if (candidates.length < 6) {
+                try {
+                    const broadUrl = `https://ko.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encoded}&srlimit=8&format=json&origin=*`;
+                    const res = await fetch(broadUrl);
+                    const data = await res.json();
+                    const results = (data.query && data.query.search) || [];
+                    results.forEach(item => {
+                        const title = String(item.title || '').trim();
+                        if (title && !seenTitles.has(title)) {
+                            seenTitles.add(title);
+                            const cleanSnippet = String(item.snippet || '').replace(/<[^>]*>?/gm, '').trim();
+                            candidates.push({
+                                title,
+                                desc: cleanSnippet ? cleanSnippet.slice(0, 48) + '...' : `나무위키 '${title}' 연관 문서`,
+                                url: `https://namu.wiki/w/${encodeURIComponent(title)}`,
+                                isMatch: title.includes(q)
+                            });
+                        }
+                    });
+                } catch (e) {}
+            }
+
+            // 입력어 자체를 포함하는 문서(예: 마산북성초등학교, 서울북성초등학교)를 우선 정렬
+            candidates.sort((a, b) => {
+                const aHas = a.title.includes(q) ? 1 : 0;
+                const bHas = b.title.includes(q) ? 1 : 0;
+                return bHas - aHas;
+            });
+
+            // 사용자가 입력한 원문 그대로의 옵션도 항상 포함
+            if (!seenTitles.has(q)) {
+                candidates.push({
+                    title: q,
+                    desc: `입력한 이름 그대로 나무위키 '${q}' 연결`,
+                    url: `https://namu.wiki/w/${encoded}`,
+                    isMatch: false
+                });
+            }
+
+            return candidates.slice(0, 8);
+        }
+
         function onKeywordTyping(val) {
             const q = val.trim();
             selectedNamuTitle = q;
@@ -607,9 +558,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             spinner.classList.remove('hidden');
             searchDebounceTimer = setTimeout(async () => {
                 try {
-                    const res = await fetch(`/api/search_namu?q=${encodeURIComponent(q)}`);
-                    const data = await res.json();
-                    renderNamuCandidates(data.candidates || []);
+                    const candidates = await fetchRelatedNamuCandidates(q);
+                    renderNamuCandidates(candidates);
                 } finally {
                     spinner.classList.add('hidden');
                 }
@@ -626,11 +576,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
             box.classList.remove('hidden');
             list.innerHTML = '';
-            candidates.forEach((item, idx) => {
-                if (idx === 0 && !selectedNamuUrl) {
-                    selectedNamuTitle = item.title;
-                    selectedNamuUrl = item.url;
-                }
+            candidates.forEach((item) => {
                 const isSelected = selectedNamuTitle === item.title;
                 const row = document.createElement('button');
                 row.type = 'button';
@@ -659,6 +605,42 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             });
         }
 
+        function calculateInitialPosition(categories) {
+            const relatedCenters = [];
+            categories.forEach(cat => {
+                const catNodes = nodes.filter(n => (n.categories || []).includes(cat));
+                if (catNodes.length > 0) {
+                    const cx = catNodes.reduce((sum, n) => sum + n.x, 0) / catNodes.length;
+                    const cy = catNodes.reduce((sum, n) => sum + n.y, 0) / catNodes.length;
+                    relatedCenters.push({ x: cx, y: cy });
+                }
+            });
+
+            if (relatedCenters.length > 0) {
+                const avgX = relatedCenters.reduce((s, p) => s + p.x, 0) / relatedCenters.length;
+                const avgY = relatedCenters.reduce((s, p) => s + p.y, 0) / relatedCenters.length;
+                const angle = Math.random() * Math.PI * 2;
+                const dist = relatedCenters.length > 1 ? 95 + Math.random() * 60 : 125 + Math.random() * 55;
+                return {
+                    x: Math.round((avgX + Math.cos(angle) * dist) * 10) / 10,
+                    y: Math.round((avgY + Math.sin(angle) * dist) * 10) / 10
+                };
+            }
+
+            for (let i = 0; i < 35; i++) {
+                const x = (Math.random() - 0.5) * 720;
+                const y = (Math.random() - 0.5) * 440;
+                const tooClose = nodes.some(n => Math.hypot(n.x - x, n.y - y) < 190);
+                if (!tooClose) {
+                    return { x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10 };
+                }
+            }
+            return {
+                x: Math.round((Math.random() - 0.5) * 600 * 10) / 10,
+                y: Math.round((Math.random() - 0.5) * 360 * 10) / 10
+            };
+        }
+
         function animateFloating(time) {
             if (nodes.length > 0) {
                 nodes.forEach(node => {
@@ -681,7 +663,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             requestAnimationFrame(animateFloating);
         }
 
-        async function handleAddNode(e) {
+        function handleAddNode(e) {
             e.preventDefault();
             const grade = `${gradeSelect.value} ${classSelect.value}`;
             const text = (selectedNamuTitle || keywordInput.value).trim();
@@ -689,52 +671,46 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             const namuUrl = selectedNamuUrl || `https://namu.wiki/w/${encodeURIComponent(text)}`;
             if (!text || !reason || !selectedCategory) return;
 
-            submitBtn.disabled = true;
-            submitBtn.textContent = '추가 중...';
+            const catStyle = categoryStyles[selectedCategory] || { color: '#64748b', emoji: '✨' };
+            const normalized = text.replace(/\s+/g, '').toLowerCase();
+            const existingNode = nodes.find(n => n.text.replace(/\s+/g, '').toLowerCase() === normalized);
 
-            try {
-                const res = await fetch('/api/nodes', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        grade,
-                        category: selectedCategory,
-                        text,
-                        reason,
-                        namu_url: namuUrl
-                    })
-                });
-                const data = await res.json();
+            closeInputModal();
 
-                closeInputModal();
-
-                const oldMap = new Map(nodes.map(n => [n.id, n]));
-                nodes = data.nodes.map(n => {
-                    const prev = oldMap.get(n.id);
-                    if (prev) {
-                        return { ...n, phaseX: prev.phaseX, phaseY: prev.phaseY, speedX: prev.speedX, speedY: prev.speedY, ampX: prev.ampX, ampY: prev.ampY, renderX: prev.renderX, renderY: prev.renderY };
-                    }
-                    ensureFloatParams(n);
-                    return n;
-                });
-
-                renderAll();
-
-                const added = data.new_node;
-                smoothPanTo(added.x, added.y, Math.max(scale, 1.0));
-
-                const catsLabel = (added.categories || []).map(c => `#${c}`).join(' ');
-                if (added.opinions && added.opinions.length > 1) {
-                    expandedNodeIds.add(added.id);
-                    renderNodes();
-                    showToast(`'${added.text}' 카드에 ${added.grade} 의견 추가! (${catsLabel})`);
-                } else {
-                    showToast(`${added.emoji} '${added.text}' → ${catsLabel}에 등록되었습니다!`);
+            if (existingNode) {
+                existingNode.opinions.push({ grade, reason });
+                if (!existingNode.categories.includes(selectedCategory) && existingNode.categories.length < 3) {
+                    existingNode.categories.push(selectedCategory);
                 }
-            } finally {
-                submitBtn.disabled = false;
-                submitBtn.textContent = '마인드맵에 추가하기';
+                expandedNodeIds.add(existingNode.id);
+                renderAll();
+                smoothPanTo(existingNode.x, existingNode.y, Math.max(scale, 1.0));
+                const catsLabel = existingNode.categories.map(c => `#${c}`).join(' ');
+                showToast(`'${existingNode.text}' 카드에 ${grade} 의견 추가! (${catsLabel})`);
+                return;
             }
+
+            const pos = calculateInitialPosition([selectedCategory]);
+            const newNode = {
+                id: Date.now() + Math.floor(Math.random() * 1000),
+                grade,
+                text,
+                reason,
+                opinions: [{ grade, reason }],
+                categories: [selectedCategory],
+                category: selectedCategory,
+                emoji: catStyle.emoji,
+                color: catStyle.color,
+                x: pos.x,
+                y: pos.y,
+                namu_url: namuUrl
+            };
+            ensureFloatParams(newNode);
+            nodes.push(newNode);
+
+            renderAll();
+            smoothPanTo(newNode.x, newNode.y, Math.max(scale, 1.0));
+            showToast(`${newNode.emoji} '${newNode.text}' → #${selectedCategory}에 등록되었습니다!`);
         }
 
         function renderAll() {
@@ -748,7 +724,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             nodes.forEach(node => {
                 ensureFloatParams(node);
                 const opinions = node.opinions || [{ grade: node.grade, reason: node.reason }];
-                const cats = node.categories || [node.category || '일반/기타'];
+                const cats = node.categories || [node.category || '기타'];
                 const isExpanded = expandedNodeIds.has(node.id);
 
                 const el = document.createElement('div');
@@ -772,7 +748,6 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
                 topRow.append(emojiSpan, titleSpan);
 
-                // 다중 카테고리에 속한 경우 각 카테고리의 고유 컬러 도트 표시
                 if (cats.length > 1) {
                     const dotsWrap = document.createElement('div');
                     dotsWrap.className = 'flex items-center -space-x-1';
@@ -807,19 +782,18 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 delBtn.onclick = (ev) => {
                     ev.stopPropagation();
                     expandedNodeIds.delete(node.id);
-                    deleteNode(node.id);
+                    nodes = nodes.filter(n => n.id !== node.id);
+                    renderAll();
                 };
                 topRow.appendChild(delBtn);
 
                 el.appendChild(topRow);
 
-                // 클릭 시 펼쳐지는 상세 영역: AI가 분류한 다중 카테고리 태그 + 학생 의견 리스트 + 나무위키 링크
                 if (isExpanded) {
                     const detailBox = document.createElement('div');
                     detailBox.className = 'pt-1.5 border-t border-slate-100 flex flex-col gap-1.5 min-w-[210px] max-w-[270px]';
                     detailBox.onmousedown = (ev) => ev.stopPropagation();
 
-                    // AI 다중 카테고리 태그 영역
                     const catTagsRow = document.createElement('div');
                     catTagsRow.className = 'flex flex-wrap gap-1 mb-0.5';
                     cats.forEach(c => {
@@ -892,7 +866,6 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             });
         }
 
-        // 2. 다중 카테고리별 연관 연결선 및 벤다이어그램식 교집합 대강 그룹 렌더링
         function renderLinesAndGroups() {
             lineLayer.innerHTML = '';
             groupLayer.innerHTML = '';
@@ -902,9 +875,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             const grouped = {};
             const drawnEdges = new Set();
 
-            // 노드를 속한 모든 카테고리에 중복 등록
             nodes.forEach(n => {
-                const cats = n.categories || [n.category || '일반/기타'];
+                const cats = n.categories || [n.category || '기타'];
                 cats.forEach(cat => {
                     if (!grouped[cat]) grouped[cat] = [];
                     grouped[cat].push(n);
@@ -915,7 +887,6 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 const cStyle = categoryStyles[catName] || { color: catNodes[0].color, emoji: catNodes[0].emoji || '🏷️' };
                 const color = cStyle.color;
 
-                // 각 카테고리 내부에서 가장 가까운 노드끼리 선 연결 (중복 카테고리면 두 그룹 모두와 이어짐)
                 if (catNodes.length >= 2 && !isOverview) {
                     for (let i = 1; i < catNodes.length; i++) {
                         let nearest = catNodes[0];
@@ -948,7 +919,6 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                     }
                 }
 
-                // 일반 줌에서는 5개 이상일 때, 멀리 축소(isOverview)했을 때는 모든 카테고리를 부드러운 벤다이어그램 영역으로 표시
                 if (catNodes.length >= 5 || isOverview) {
                     const xs = catNodes.map(n => n.renderX ?? n.x);
                     const ys = catNodes.map(n => n.renderY ?? n.y);
@@ -1016,7 +986,6 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                         softRing.setAttribute('stroke-dasharray', '4 8');
                         groupLayer.appendChild(softRing);
 
-                        // 여러 카테고리가 겹칠 때 라벨이 서로 완전히 포개지지 않도록 미세 오프셋 적용
                         const offsetAngle = idx * 1.1;
                         const labelX = cx + Math.cos(offsetAngle) * 18;
                         const labelY = cy + Math.sin(offsetAngle) * 16 + 6;
@@ -1098,170 +1067,27 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             }
         });
 
-        window.addEventListener('mouseup', async () => {
+        window.addEventListener('mouseup', () => {
             if (isPanning) isPanning = false;
-            if (!draggingNode) return;
-
-            const movedNode = draggingNode;
-            draggingNode = null;
-            if (hasMoved) {
-                await fetch(`/api/nodes/${movedNode.id}`, {
-                    method: 'PUT',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ x: movedNode.x, y: movedNode.y })
-                });
-            }
+            if (draggingNode) draggingNode = null;
         });
 
-        async function deleteNode(id) {
-            const res = await fetch(`/api/nodes/${id}`, { method: 'DELETE' });
-            const data = await res.json();
-            const oldMap = new Map(nodes.map(n => [n.id, n]));
-            nodes = data.nodes.map(n => oldMap.get(n.id) || n);
-            renderAll();
+        function openClearModal() {
+            if (nodes.length === 0) return;
+            document.getElementById('clearModal').classList.remove('hidden');
         }
 
-        async function clearAllNodes() {
-            if (nodes.length === 0) return;
-            const res = await fetch('/api/nodes', { method: 'DELETE' });
-            const data = await res.json();
-            nodes = data.nodes;
+        function closeClearModal() {
+            document.getElementById('clearModal').classList.add('hidden');
+        }
+
+        function confirmClearAll() {
+            nodes = [];
+            expandedNodeIds.clear();
+            closeClearModal();
             renderAll();
             showToast('화면을 비웠습니다.');
         }
     </script>
 </body>
 </html>
-"""
-
-
-# ==============================================================================
-# 파이썬 내장 HTTP 서버 핸들러
-# ==============================================================================
-
-class MindMapHandler(BaseHTTPRequestHandler):
-    def log_message(self, format, *args):
-        pass
-
-    def _send_json(self, data, status=200):
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.end_headers()
-        self.wfile.write(json.dumps(data, ensure_ascii=False).encode("utf-8"))
-
-    def do_GET(self):
-        parsed = urllib.parse.urlparse(self.path)
-        path_only = parsed.path
-        if path_only == "/api/nodes":
-            self._send_json({
-                "nodes": nodes_storage,
-                "categories": PREDEFINED_CATEGORIES
-            })
-        elif path_only == "/api/search_namu":
-            params = urllib.parse.parse_qs(parsed.query)
-            q = params.get("q", [""])[0]
-            candidates = search_namu_candidates(q)
-            self._send_json({"candidates": candidates})
-        elif path_only == "/favicon.ico":
-            self.send_response(204)
-            self.end_headers()
-        else:
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(HTML_TEMPLATE.encode("utf-8"))
-
-    def do_POST(self):
-        if self.path == "/api/nodes":
-            length = int(self.headers.get("Content-Length", 0))
-            body = json.loads(self.rfile.read(length).decode("utf-8"))
-            grade = str(body.get("grade", "")).strip()
-            category = str(body.get("category", "기타")).strip()
-            text = str(body.get("text", "")).strip()
-            reason = str(body.get("reason", "")).strip()
-            namu_url = str(body.get("namu_url", "")).strip() or f"https://namu.wiki/w/{urllib.parse.quote(text)}"
-
-            if not grade or not text or not reason:
-                self._send_json({"error": "학년/반, 좋아하는 것, 이유를 모두 입력해주세요."}, 400)
-                return
-
-            cat_style = get_category_style(category)
-
-            existing_node = next(
-                (n for n in nodes_storage if n["text"].replace(" ", "").lower() == text.replace(" ", "").lower()),
-                None
-            )
-            if existing_node:
-                if "opinions" not in existing_node:
-                    existing_node["opinions"] = [{"grade": existing_node["grade"], "reason": existing_node["reason"]}]
-                existing_node["opinions"].append({"grade": grade, "reason": reason})
-                if category not in existing_node["categories"] and len(existing_node["categories"]) < 3:
-                    existing_node["categories"].append(category)
-                self._send_json({
-                    "nodes": nodes_storage,
-                    "new_node": existing_node
-                }, 201)
-                return
-
-            x, y = calculate_initial_position([category])
-
-            new_node = {
-                "id": random.randint(100000, 999999),
-                "grade": grade,
-                "text": text,
-                "reason": reason,
-                "opinions": [{"grade": grade, "reason": reason}],
-                "categories": [category],
-                "category": category,
-                "emoji": cat_style["emoji"],
-                "color": cat_style["color"],
-                "x": x,
-                "y": y,
-                "namu_url": namu_url
-            }
-            nodes_storage.append(new_node)
-            self._send_json({
-                "nodes": nodes_storage,
-                "new_node": new_node
-            }, 201)
-
-    def do_PUT(self):
-        if self.path.startswith("/api/nodes/"):
-            node_id = int(self.path.split("/")[-1])
-            length = int(self.headers.get("Content-Length", 0))
-            body = json.loads(self.rfile.read(length).decode("utf-8"))
-            for n in nodes_storage:
-                if n["id"] == node_id:
-                    n["x"] = body.get("x", n["x"])
-                    n["y"] = body.get("y", n["y"])
-                    break
-            self._send_json({"success": True})
-
-    def do_DELETE(self):
-        global nodes_storage
-        if self.path == "/api/nodes":
-            nodes_storage = []
-            self._send_json({"nodes": []})
-        elif self.path.startswith("/api/nodes/"):
-            node_id = int(self.path.split("/")[-1])
-            nodes_storage = [n for n in nodes_storage if n["id"] != node_id]
-            self._send_json({"nodes": nodes_storage})
-
-
-if __name__ == "__main__":
-    PORT = 8080
-    server = HTTPServer(("127.0.0.1", PORT), MindMapHandler)
-    url = f"http://127.0.0.1:{PORT}"
-
-    print("=" * 55)
-    print(f"🧠 스마트 마인드맵(다중 카테고리 AI) 실행: {url}")
-    print("🛑 종료하려면 VS Code 터미널에서 Ctrl + C 를 누르세요.")
-    print("=" * 55)
-
-    threading.Timer(0.5, lambda: webbrowser.open(url)).start()
-
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        print("\n마인드맵 서버를 종료합니다.")
-        server.server_close()
